@@ -1,12 +1,21 @@
 // ============================================================
-// database_helper.dart – SQLite Helper (v2: + users + userId)
+// database_helper.dart – SQLite Helper (v3: hashed passwords)
 // Migration: v1→v2 adds users table + userId col to workouts
+//            v2→v3 replaces plain-text passwords with hashes
 // ============================================================
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart';
+import 'password_hasher.dart';
 import 'workout_model.dart';
 import 'user_model.dart';
+
+// Hashing is slow on purpose, so it runs in a background isolate
+// (via compute) to keep the UI responsive.
+String _hashPassword(String password) => PasswordHasher.hash(password);
+bool _checkPassword((String, String) input) =>
+    PasswordHasher.verify(input.$1, input.$2);
 
 class DatabaseHelper {
   static final DatabaseHelper instance = DatabaseHelper._init();
@@ -25,7 +34,7 @@ class DatabaseHelper {
     final path = join(await getDatabasesPath(), filePath);
     return await openDatabase(
       path,
-      version:   2,          // bumped from 1 → 2
+      version:   3,          // bumped from 2 → 3
       onCreate:  _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -71,6 +80,20 @@ class DatabaseHelper {
         'ALTER TABLE workouts ADD COLUMN userId INTEGER NOT NULL DEFAULT 0',
       );
     }
+    if (oldVersion < 3) {
+      // 3. Passwords were stored as plain text: replace each with its hash
+      final rows = await db.query('users', columns: ['id', 'password']);
+      for (final row in rows) {
+        final password = row['password'] as String;
+        if (PasswordHasher.isHash(password)) continue;
+        await db.update(
+          'users',
+          {'password': await compute(_hashPassword, password)},
+          where:     'id = ?',
+          whereArgs: [row['id']],
+        );
+      }
+    }
   }
 
   // ════════════════════════════════════════════════════════
@@ -78,12 +101,15 @@ class DatabaseHelper {
   // ════════════════════════════════════════════════════════
 
   // ── Register ─────────────────────────────────────────────
+  /// Stores only a salted hash of the password.
   /// Returns the new user's id, or throws on duplicate email.
   Future<int> registerUser(User user) async {
-    final db = await instance.database;
+    final db  = await instance.database;
+    final row = user.toMap()
+      ..['password'] = await compute(_hashPassword, user.password);
     return await db.insert(
       'users',
-      user.toMap(),
+      row,
       conflictAlgorithm: ConflictAlgorithm.fail, // reject duplicate emails
     );
   }
@@ -94,12 +120,24 @@ class DatabaseHelper {
     final db   = await instance.database;
     final maps = await db.query(
       'users',
-      where:     'email = ? AND password = ?',
-      whereArgs: [email.trim().toLowerCase(), password],
+      where:     'email = ?',
+      whereArgs: [email.trim().toLowerCase()],
       limit:     1,
     );
     if (maps.isEmpty) return null;
-    return User.fromMap(maps.first);
+    final user = User.fromMap(maps.first);
+    if (!await compute(_checkPassword, (password, user.password))) return null;
+
+    // Hash made with older settings: upgrade it while we know the password
+    if (PasswordHasher.needsRehash(user.password)) {
+      await db.update(
+        'users',
+        {'password': await compute(_hashPassword, password)},
+        where:     'id = ?',
+        whereArgs: [user.id],
+      );
+    }
+    return user;
   }
 
   // ── Get by email ─────────────────────────────────────────

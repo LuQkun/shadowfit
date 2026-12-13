@@ -7,7 +7,7 @@ class User {
   final int?   id;
   final String username;
   final String email;
-  final String password; // TODO: hash with bcrypt in production
+  final String password; // plain text only when registering; the database keeps a hash
 
   const User({
     this.id,
