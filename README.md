@@ -27,9 +27,6 @@ samples, guidance on mobile development, and a full API reference.
 ![](images/Picture2.png)
 
 ---
-![](images/database.png)
-
----
 ![](images/home.png)
 
 ---
